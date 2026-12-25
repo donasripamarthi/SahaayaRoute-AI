@@ -2,6 +2,7 @@
 import streamlit as st
 import pandas as pd
 import requests
+import json
 
 st.set_page_config(
     page_title="SahaayaRoute AI",
@@ -401,11 +402,25 @@ elif page == "AI Video Analysis":
 
                     st.subheader("Frame-by-Frame Results")
 
-                    st.dataframe(
-                        pd.DataFrame(result["frame_results"]),
-                        use_container_width=True
-                    )
-
+                    st.subheader("Frame-by-Frame Results")
+                    frame_df = pd.DataFrame(result["frame_results"])
+                    st.dataframe(frame_df, use_container_width=True)
+                    # Download CSV report
+                    csv_data = frame_df.to_csv(index=False)
+                    st.download_button(
+                        label="Download Analysis CSV",
+                        data=csv_data,
+                        file_name="sahaayaroute_video_analysis.csv",
+                        mime="text/csv"
+                        )
+                    # Download JSON report
+                    json_data = json.dumps(result, indent=4)
+                    st.download_button(
+                        label="Download Analysis JSON",
+                        data=json_data,
+                        file_name="sahaayaroute_video_analysis.json",
+                        mime="application/json"
+                   )
                     st.info(result["notice"])
 
                 except requests.RequestException as error:
