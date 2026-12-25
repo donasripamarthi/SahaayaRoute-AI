@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from backend.accident import router as accident_router
 from backend.database import initialize_database
 from backend.hospitals import router as hospital_router
+from backend.video_analysis import router as video_router
 app = FastAPI(
     title="SahaayaRoute AI",
     description="Emergency Response Coordination Platform",
@@ -14,6 +15,7 @@ def startup():
 
 app.include_router(accident_router, prefix="/api")
 app.include_router(hospital_router, prefix="/api")
+app.include_router(video_router, prefix="/api")
 
 @app.get("/")
 def home():

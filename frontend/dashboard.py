@@ -55,7 +55,8 @@ page = st.sidebar.radio(
     [
         "Dashboard",
         "Report Accident",
-        "Nearby Hospitals"
+        "Nearby Hospitals",
+        "AI Video Analysis"
     ]
 )
 
@@ -330,6 +331,88 @@ elif page == "Nearby Hospitals":
                 )
 
             st.caption(result.get("notice", ""))
+
+# AI Video Analysis
+elif page == "AI Video Analysis":
+
+    st.header("AI-Assisted Accident Video Analysis")
+
+    st.warning(
+        "This prototype detects road objects. "
+        "It does not independently confirm accidents."
+    )
+
+    uploaded_video = st.file_uploader(
+        "Upload a road or dashcam video",
+        type=["mp4", "avi", "mov", "mkv"]
+    )
+
+    if uploaded_video is not None:
+
+        st.video(uploaded_video)
+
+        if st.button("Analyze Video"):
+
+            with st.spinner(
+                "AI is analyzing video frames..."
+            ):
+
+                try:
+                    response = requests.post(
+                        f"{API_BASE}/video/analyze",
+                        files={
+                            "file": (
+                                uploaded_video.name,
+                                uploaded_video.getvalue(),
+                                uploaded_video.type
+                            )
+                        },
+                        timeout=300
+                    )
+
+                    response.raise_for_status()
+
+                    result = response.json()["analysis"]
+
+                    st.success("Video analysis completed!")
+
+                    st.subheader("Analysis Summary")
+
+                    col1, col2, col3 = st.columns(3)
+
+                    col1.metric(
+                        "Video Duration",
+                        f'{result["video_duration_seconds"]} sec'
+                    )
+
+                    col2.metric(
+                        "Total Frames",
+                        result["total_frames"]
+                    )
+
+                    col3.metric(
+                        "Analyzed Frames",
+                        result["analyzed_frames"]
+                    )
+
+                    st.subheader("Detected Objects")
+
+                    st.json(result["object_summary"])
+
+                    st.subheader("Frame-by-Frame Results")
+
+                    st.dataframe(
+                        pd.DataFrame(result["frame_results"]),
+                        use_container_width=True
+                    )
+
+                    st.info(result["notice"])
+
+                except requests.RequestException as error:
+                    st.error(
+                        f"Video analysis request failed: {error}"
+                    )
+
 
 st.divider()
 
