@@ -1,0 +1,283 @@
+
+import streamlit as st
+import pandas as pd
+import requests
+
+st.set_page_config(
+    page_title="SahaayaRoute AI",
+    page_icon="🚑",
+    layout="wide"
+)
+
+API_BASE = "http://127.0.0.1:8000/api"
+
+st.title("SahaayaRoute AI")
+st.subheader("Emergency Response Coordination Dashboard")
+st.caption("Accident reporting | Incident monitoring | Nearby hospital identification")
+
+# API helper functions
+def get_accidents():
+    try:
+        response = requests.get(
+            f"{API_BASE}/accidents/",
+            timeout=10
+        )
+        response.raise_for_status()
+        return response.json().get("incidents", [])
+    except requests.RequestException:
+        st.error("Cannot connect to the backend. Please start FastAPI.")
+        return None
+
+
+def get_hospitals(latitude, longitude):
+    try:
+        response = requests.get(
+            f"{API_BASE}/hospitals/nearby",
+            params={
+                "latitude": latitude,
+                "longitude": longitude,
+                "radius": 5000
+            },
+            timeout=45
+        )
+        response.raise_for_status()
+        return response.json()
+    except requests.RequestException as error:
+        st.error(f"Hospital search failed: {error}")
+        return None
+
+
+# Sidebar
+st.sidebar.title("Navigation")
+
+page = st.sidebar.radio(
+    "Choose a section",
+    [
+        "Dashboard",
+        "Report Accident",
+        "Nearby Hospitals"
+    ]
+)
+
+# Dashboard
+if page == "Dashboard":
+
+    st.header("Incident Overview")
+
+    incidents = get_accidents()
+
+    if incidents is not None:
+
+        total = len(incidents)
+
+        pending = sum(
+            1 for item in incidents
+            if item["status"] == "pending_verification"
+        )
+
+        verified = sum(
+            1 for item in incidents
+            if item["status"] == "verified"
+        )
+
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric("Total Reports", total)
+        col2.metric("Pending Verification", pending)
+        col3.metric("Verified Reports", verified)
+
+        st.divider()
+
+        st.subheader("Recent Accident Reports")
+
+        if incidents:
+
+            df = pd.DataFrame(incidents)
+
+            display_columns = [
+                "incident_id",
+                "reporter_name",
+                "latitude",
+                "longitude",
+                "severity",
+                "status",
+                "reported_at"
+            ]
+
+            st.dataframe(
+                df[display_columns],
+                use_container_width=True,
+                hide_index=True
+            )
+
+            st.subheader("Incident Locations")
+
+            map_df = df[["latitude", "longitude"]].rename(
+                columns={
+                    "latitude": "lat",
+                    "longitude": "lon"
+                }
+            )
+
+            st.map(map_df)
+
+        else:
+            st.info("No accident reports available yet.")
+
+# Report Accident
+elif page == "Report Accident":
+
+    st.header("Submit an Accident Report")
+
+    st.warning(
+        "Prototype only: Reports are stored for review. "
+        "Submitting a report does not contact emergency services."
+    )
+
+    with st.form("accident_form"):
+
+        reporter_name = st.text_input("Reporter Name")
+
+        phone = st.text_input("Contact Number")
+
+        latitude = st.number_input(
+            "Latitude",
+            value=16.7100,
+            format="%.6f"
+        )
+
+        longitude = st.number_input(
+            "Longitude",
+            value=81.0950,
+            format="%.6f"
+        )
+
+        severity = st.selectbox(
+            "Estimated Severity",
+            ["unknown", "low", "medium", "high"]
+        )
+
+        description = st.text_area(
+            "Accident Description"
+        )
+
+        submitted = st.form_submit_button(
+            "Submit Accident Report"
+        )
+
+        if submitted:
+
+            if not reporter_name.strip():
+                st.error("Please enter the reporter name.")
+
+            elif len(phone.strip()) < 10:
+                st.error("Please enter a valid contact number.")
+
+            elif not description.strip():
+                st.error("Please enter the accident description.")
+
+            else:
+
+                payload = {
+                    "reporter_name": reporter_name.strip(),
+                    "phone": phone.strip(),
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "severity": severity,
+                    "description": description.strip()
+                }
+
+                try:
+                    response = requests.post(
+                        f"{API_BASE}/accidents/report",
+                        json=payload,
+                        timeout=10
+                    )
+
+                    response.raise_for_status()
+
+                    st.success(
+                        "Accident report submitted successfully!"
+                    )
+
+                    st.json(response.json())
+
+                except requests.RequestException as error:
+                    st.error(f"Submission failed: {error}")
+
+# Nearby Hospitals
+elif page == "Nearby Hospitals":
+
+    st.header("Nearby Hospital Identification")
+
+    st.write(
+        "Search for mapped hospitals and clinics near an accident location."
+    )
+
+    with st.form("hospital_form"):
+
+        latitude = st.number_input(
+            "Accident Latitude",
+            value=16.7100,
+            format="%.6f"
+        )
+
+        longitude = st.number_input(
+            "Accident Longitude",
+            value=81.0950,
+            format="%.6f"
+        )
+
+        search = st.form_submit_button(
+            "Find Nearby Hospitals"
+        )
+
+    if search:
+
+        with st.spinner("Searching nearby medical facilities..."):
+
+            result = get_hospitals(latitude, longitude)
+
+        if result is not None:
+
+            hospitals = result.get("hospitals", [])
+
+            st.success(
+                f"Found {len(hospitals)} mapped medical facilities."
+            )
+
+            if hospitals:
+
+                hospital_df = pd.DataFrame(hospitals)
+
+                st.dataframe(
+                    hospital_df,
+                    use_container_width=True,
+                    hide_index=True
+                )
+
+                map_df = hospital_df[
+                    ["latitude", "longitude"]
+                ].rename(
+                    columns={
+                        "latitude": "lat",
+                        "longitude": "lon"
+                    }
+                )
+
+                st.subheader("Hospital Locations")
+                st.map(map_df)
+
+            else:
+                st.info(
+                    "No mapped hospitals found within the search radius."
+                )
+
+            st.caption(result.get("notice", ""))
+
+st.divider()
+
+st.caption(
+    "SahaayaRoute AI | Hackathon Prototype | "
+    "Emergency reports require human verification."
+)
