@@ -49,3 +49,17 @@ def get_all_accidents():
             "SELECT * FROM accidents ORDER BY reported_at DESC"
         ).fetchall()
         return [dict(row) for row in rows]
+
+def update_accident_status(incident_id, status):
+    with get_connection() as connection:
+        cursor = connection.execute(
+            """
+            UPDATE accidents
+            SET status = ?
+            WHERE incident_id = ?
+            """,
+            (status, incident_id)
+        )
+
+        connection.commit()
+        return cursor.rowcount > 0

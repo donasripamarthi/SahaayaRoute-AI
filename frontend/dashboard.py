@@ -110,6 +110,62 @@ if page == "Dashboard":
                 hide_index=True
             )
 
+            st.divider()
+
+            st.subheader("Operator Incident Verification")
+
+            if incidents:
+
+                incident_options = {
+                    item["incident_id"]: (
+                        f'{item["reporter_name"]} | '
+                        f'{item["severity"]} | '
+                        f'{item["status"]}'
+                    )
+                    for item in incidents
+                }
+
+                selected_id = st.selectbox(
+                    "Select an incident",
+                    options=list(incident_options.keys()),
+                    format_func=lambda x: incident_options[x]
+                )
+
+                with st.form("verification_form"):
+
+                    decision = st.selectbox(
+                        "Operator Decision",
+                        ["verified", "rejected"]
+                    )
+
+                    confirm = st.form_submit_button(
+                        "Update Incident Status"
+                    )
+
+                    if confirm:
+                        try:
+                            response = requests.patch(
+                                f"{API_BASE}/accidents/{selected_id}/status",
+                                json={"status": decision},
+                                timeout=10
+                            )
+
+                            response.raise_for_status()
+
+                            st.success(
+                                f"Incident marked as {decision}."
+                            )
+
+                            st.rerun()
+
+                        except requests.RequestException as error:
+                            st.error(
+                                f"Status update failed: {error}"
+                            )
+
+            else:
+                st.info("No incidents available for review.")
+
             st.subheader("Incident Locations")
 
             map_df = df[["latitude", "longitude"]].rename(
