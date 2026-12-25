@@ -401,8 +401,7 @@ elif page == "AI Video Analysis":
                     st.json(result["object_summary"])
 
                     st.subheader("Frame-by-Frame Results")
-
-                    st.subheader("Frame-by-Frame Results")
+                    
                     frame_df = pd.DataFrame(result["frame_results"])
                     st.dataframe(frame_df, use_container_width=True)
                     # Download CSV report
