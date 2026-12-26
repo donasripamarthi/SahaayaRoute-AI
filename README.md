@@ -75,9 +75,9 @@ SahaayaRoute-AI/
 This is a hackathon prototype. Hospital availability and emergency-service dispatch are not guaranteed. It does not automatically contact ambulance or emergency services.
 
 ## Team
-**Team Name:** [Your Team Name]
+**Team Name:** CodeSync
 
-**Team Members:** [Add all three team members]
+**Team Members:** Dona Sri, Sathwika, Siri
 
 ## Future Enhancements
 - Real-time accident detection using computer vision.
