@@ -3,6 +3,12 @@ import streamlit as st
 import pandas as pd
 import requests
 import json
+import pydeck as pdk
+from frontend.emergency_summary import render_emergency_summary
+from frontend.severity_assessment import render_severity_assessment
+# ==================================================
+# 1. PAGE CONFIGURATION
+# ==================================================
 
 st.set_page_config(
     page_title="SahaayaRoute AI",
@@ -14,9 +20,16 @@ API_BASE = "http://127.0.0.1:8000/api"
 
 st.title("SahaayaRoute AI")
 st.subheader("Emergency Response Coordination Dashboard")
-st.caption("Accident reporting | Incident monitoring | Nearby hospital identification")
+st.caption(
+    "Accident reporting | Incident monitoring | "
+    "Nearby hospital identification | AI video analysis"
+)
 
-# API helper functions
+
+# ==================================================
+# 2. API HELPER FUNCTIONS
+# ==================================================
+
 def get_accidents():
     try:
         response = requests.get(
@@ -25,30 +38,167 @@ def get_accidents():
         )
         response.raise_for_status()
         return response.json().get("incidents", [])
-    except requests.RequestException:
-        st.error("Cannot connect to the backend. Please start FastAPI.")
+
+    except requests.RequestException as error:
+        st.error(f"Cannot connect to backend: {error}")
         return None
 
 
-def get_hospitals(latitude, longitude):
+def get_hospitals(latitude, longitude, radius=5000):
     try:
         response = requests.get(
             f"{API_BASE}/hospitals/nearby",
             params={
                 "latitude": latitude,
                 "longitude": longitude,
-                "radius": 5000
+                "radius": radius
             },
             timeout=45
         )
+
         response.raise_for_status()
         return response.json()
+
     except requests.RequestException as error:
         st.error(f"Hospital search failed: {error}")
         return None
 
 
-# Sidebar
+def get_driving_route(
+    origin_lat,
+    origin_lon,
+    destination_lat,
+    destination_lon
+):
+    try:
+        response = requests.get(
+            f"{API_BASE}/routes/driving",
+            params={
+                "origin_lat": origin_lat,
+                "origin_lon": origin_lon,
+                "destination_lat": destination_lat,
+                "destination_lon": destination_lon
+            },
+            timeout=40
+        )
+
+        response.raise_for_status()
+        return response.json()
+
+    except requests.RequestException as error:
+        st.error(
+            f"Driving route calculation failed: {error}"
+        )
+        return None
+
+
+# ==================================================
+# 3. ACCIDENT MAP FUNCTIONS
+# ==================================================
+
+def get_marker_color(severity):
+
+    colors = {
+        "high": [255, 50, 50],
+        "medium": [255, 165, 0],
+        "low": [0, 180, 100],
+        "unknown": [150, 150, 150]
+    }
+
+    return colors.get(
+        str(severity).lower(),
+        [150, 150, 150]
+    )
+
+
+def display_accident_map(data):
+
+    st.subheader("Interactive Accident Location Map")
+
+    if data.empty:
+        st.info("No accident locations available.")
+        return
+
+    map_df = data.copy()
+
+    map_df["latitude"] = pd.to_numeric(
+        map_df["latitude"],
+        errors="coerce"
+    )
+
+    map_df["longitude"] = pd.to_numeric(
+        map_df["longitude"],
+        errors="coerce"
+    )
+
+    map_df = map_df.dropna(
+        subset=["latitude", "longitude"]
+    )
+
+    map_df = map_df[
+        map_df["latitude"].between(-90, 90)
+        & map_df["longitude"].between(-180, 180)
+    ]
+
+    if map_df.empty:
+        st.info("No valid accident coordinates found.")
+        return
+
+    map_df["color"] = map_df["severity"].apply(
+        get_marker_color
+    )
+
+    view_state = pdk.ViewState(
+        latitude=map_df["latitude"].mean(),
+        longitude=map_df["longitude"].mean(),
+        zoom=11,
+        pitch=0
+    )
+
+    layer = pdk.Layer(
+        "ScatterplotLayer",
+        data=map_df,
+        get_position="[longitude, latitude]",
+        get_fill_color="color",
+        get_radius=150,
+        pickable=True,
+        auto_highlight=True
+    )
+
+    tooltip = {
+        "html": """
+        <b>Incident ID:</b> {incident_id}<br/>
+        <b>Reporter:</b> {reporter_name}<br/>
+        <b>Severity:</b> {severity}<br/>
+        <b>Status:</b> {status}
+        """,
+        "style": {
+            "backgroundColor": "#222222",
+            "color": "white"
+        }
+    }
+
+    deck = pdk.Deck(
+        layers=[layer],
+        initial_view_state=view_state,
+        tooltip=tooltip
+    )
+
+    st.pydeck_chart(
+        deck,
+        use_container_width=True
+    )
+
+    st.caption(
+        "Red: High | Orange: Medium | "
+        "Green: Low | Grey: Unknown"
+    )
+
+
+# ==================================================
+# 4. SIDEBAR NAVIGATION
+# ==================================================
+
 st.sidebar.title("Navigation")
 
 page = st.sidebar.radio(
@@ -57,11 +207,17 @@ page = st.sidebar.radio(
         "Dashboard",
         "Report Accident",
         "Nearby Hospitals",
-        "AI Video Analysis"
+        "AI Video Analysis",
+        "Emergency Response Summary",
+        "Accident Severity Assessment"
     ]
 )
 
-# Dashboard
+
+# ==================================================
+# 5. DASHBOARD
+# ==================================================
+
 if page == "Dashboard":
 
     st.header("Incident Overview")
@@ -74,27 +230,91 @@ if page == "Dashboard":
 
         pending = sum(
             1 for item in incidents
-            if item["status"] == "pending_verification"
+            if item.get("status") == "pending_verification"
         )
 
         verified = sum(
             1 for item in incidents
-            if item["status"] == "verified"
+            if item.get("status") == "verified"
         )
 
-        col1, col2, col3 = st.columns(3)
+        rejected = sum(
+            1 for item in incidents
+            if item.get("status") == "rejected"
+        )
+
+        col1, col2, col3, col4 = st.columns(4)
 
         col1.metric("Total Reports", total)
         col2.metric("Pending Verification", pending)
         col3.metric("Verified Reports", verified)
+        col4.metric("Rejected Reports", rejected)
 
         st.divider()
-
-        st.subheader("Recent Accident Reports")
 
         if incidents:
 
             df = pd.DataFrame(incidents)
+
+            st.subheader("Search and Filter Accident Reports")
+
+            search_text = st.text_input(
+                "Search by Reporter Name or Incident ID"
+            )
+
+            severity_options = ["All"] + sorted(
+                df["severity"].dropna().unique().tolist()
+            )
+
+            selected_severity = st.selectbox(
+                "Filter by Severity",
+                severity_options
+            )
+
+            status_options = ["All"] + sorted(
+                df["status"].dropna().unique().tolist()
+            )
+
+            selected_status = st.selectbox(
+                "Filter by Status",
+                status_options
+            )
+
+            filtered_df = df.copy()
+
+            if search_text.strip():
+
+                search_mask = (
+                    filtered_df["reporter_name"].astype(str).str.contains(
+                        search_text.strip(),
+                        case=False,
+                        na=False
+                    )
+                    |
+                    filtered_df["incident_id"].astype(str).str.contains(
+                        search_text.strip(),
+                        case=False,
+                        na=False
+                    )
+                )
+
+                filtered_df = filtered_df[search_mask]
+
+            if selected_severity != "All":
+
+                filtered_df = filtered_df[
+                    filtered_df["severity"] == selected_severity
+                ]
+
+            if selected_status != "All":
+
+                filtered_df = filtered_df[
+                    filtered_df["status"] == selected_status
+                ]
+
+            st.write(
+                f"Matching incidents: {len(filtered_df)}"
+            )
 
             display_columns = [
                 "incident_id",
@@ -106,29 +326,37 @@ if page == "Dashboard":
                 "reported_at"
             ]
 
+            available_columns = [
+                column for column in display_columns
+                if column in filtered_df.columns
+            ]
+
             st.dataframe(
-                df[display_columns],
+                filtered_df[available_columns],
                 use_container_width=True,
                 hide_index=True
             )
 
             st.divider()
 
+            # OPERATOR VERIFICATION
+
             st.subheader("Operator Incident Verification")
 
-            if incidents:
+            incident_options = {
+                item["incident_id"]: (
+                    f'{item.get("reporter_name", "Unknown")} | '
+                    f'{item.get("severity", "Unknown")} | '
+                    f'{item.get("status", "Unknown")}'
+                )
+                for item in incidents
+                if item.get("status") == "pending_verification"
+            }
 
-                incident_options = {
-                    item["incident_id"]: (
-                        f'{item["reporter_name"]} | '
-                        f'{item["severity"]} | '
-                        f'{item["status"]}'
-                    )
-                    for item in incidents
-                }
+            if incident_options:
 
                 selected_id = st.selectbox(
-                    "Select an incident",
+                    "Select a pending incident",
                     options=list(incident_options.keys()),
                     format_func=lambda x: incident_options[x]
                 )
@@ -145,6 +373,7 @@ if page == "Dashboard":
                     )
 
                     if confirm:
+
                         try:
                             response = requests.patch(
                                 f"{API_BASE}/accidents/{selected_id}/status",
@@ -161,28 +390,28 @@ if page == "Dashboard":
                             st.rerun()
 
                         except requests.RequestException as error:
+
                             st.error(
                                 f"Status update failed: {error}"
                             )
 
             else:
-                st.info("No incidents available for review.")
+                st.info(
+                    "No pending incidents available for review."
+                )
 
-            st.subheader("Incident Locations")
+            st.divider()
 
-            map_df = df[["latitude", "longitude"]].rename(
-                columns={
-                    "latitude": "lat",
-                    "longitude": "lon"
-                }
-            )
-
-            st.map(map_df)
+            display_accident_map(filtered_df)
 
         else:
             st.info("No accident reports available yet.")
 
-# Report Accident
+
+# ==================================================
+# 6. REPORT ACCIDENT
+# ==================================================
+
 elif page == "Report Accident":
 
     st.header("Submit an Accident Report")
@@ -246,6 +475,7 @@ elif page == "Report Accident":
                 }
 
                 try:
+
                     response = requests.post(
                         f"{API_BASE}/accidents/report",
                         json=payload,
@@ -261,79 +491,601 @@ elif page == "Report Accident":
                     st.json(response.json())
 
                 except requests.RequestException as error:
-                    st.error(f"Submission failed: {error}")
 
-# Nearby Hospitals
+                    st.error(
+                        f"Submission failed: {error}"
+                    )
+
+
+# ==================================================
+# 7. NEARBY HOSPITALS AND DRIVING ROUTES
+# ==================================================
+
 elif page == "Nearby Hospitals":
 
-    st.header("Nearby Hospital Identification")
+    st.header("Hospital Recommendation and Route Planning")
 
-    st.write(
-        "Search for mapped hospitals and clinics near an accident location."
+    st.warning(
+        "Recommendations are based on mapped facilities and "
+        "distance. Hospital availability and emergency services "
+        "are not verified."
     )
 
-    with st.form("hospital_form"):
+    incidents = get_accidents()
 
-        latitude = st.number_input(
-            "Accident Latitude",
-            value=16.7100,
-            format="%.6f"
+    verified_incidents = [
+        item for item in (incidents or [])
+        if item.get("status") == "verified"
+    ]
+
+    search = False
+
+    latitude = None
+    longitude = None
+    radius = 5000
+
+    if verified_incidents:
+
+        verified_lookup = {
+            str(item["incident_id"]): item
+            for item in verified_incidents
+        }
+
+        with st.form("automatic_hospital_form"):
+
+            st.subheader("Select Verified Accident")
+
+            selected_id = st.selectbox(
+                "Choose an accident report",
+                options=list(verified_lookup.keys()),
+                format_func=lambda incident_id: (
+                    f'{incident_id} | '
+                    f'{verified_lookup[incident_id].get("reporter_name", "Unknown")} | '
+                    f'{verified_lookup[incident_id].get("severity", "Unknown")}'
+                )
+            )
+
+            radius = st.selectbox(
+                "Hospital Search Radius",
+                [2000, 5000, 10000, 15000, 20000],
+                index=1,
+                format_func=lambda x: f"{x / 1000:g} km"
+            )
+
+            search = st.form_submit_button(
+                "Find Hospitals for This Accident"
+            )
+
+        selected_incident = verified_lookup[selected_id]
+
+        latitude = float(selected_incident["latitude"])
+        longitude = float(selected_incident["longitude"])
+
+        st.info(
+            f"Selected Accident: {selected_id}\n\n"
+            f"Latitude: {latitude}\n\n"
+            f"Longitude: {longitude}"
         )
 
-        longitude = st.number_input(
-            "Accident Longitude",
-            value=81.0950,
-            format="%.6f"
+    else:
+
+        st.info(
+            "No verified accident reports found. "
+            "You can search using manual coordinates."
         )
 
-        search = st.form_submit_button(
-            "Find Nearby Hospitals"
-        )
+        with st.form("manual_hospital_form"):
+
+            latitude = st.number_input(
+                "Accident Latitude",
+                value=16.7100,
+                format="%.6f"
+            )
+
+            longitude = st.number_input(
+                "Accident Longitude",
+                value=81.0950,
+                format="%.6f"
+            )
+
+            radius = st.selectbox(
+                "Hospital Search Radius",
+                [2000, 5000, 10000, 15000, 20000],
+                index=1,
+                format_func=lambda x: f"{x / 1000:g} km"
+            )
+
+            search = st.form_submit_button(
+                "Find Nearby Hospitals"
+            )
+
+    # SEARCH AND SAVE RESULTS
 
     if search:
 
-        with st.spinner("Searching nearby medical facilities..."):
+        with st.spinner(
+            "Finding nearby medical facilities..."
+        ):
 
-            result = get_hospitals(latitude, longitude)
+            result = get_hospitals(
+                latitude,
+                longitude,
+                radius
+            )
 
         if result is not None:
 
-            hospitals = result.get("hospitals", [])
+            st.session_state["hospital_search_result"] = result
 
-            st.success(
-                f"Found {len(hospitals)} mapped medical facilities."
+            st.session_state["hospital_search_origin"] = (
+                latitude,
+                longitude
             )
+
+            # Clear old route when a new search is performed
+            st.session_state.pop("route_result", None)
+            st.session_state.pop("route_destination", None)
+
+    # DISPLAY SAVED RESULTS
+
+    result = st.session_state.get(
+        "hospital_search_result"
+    )
+
+    if result is not None:
+
+        origin = st.session_state.get(
+            "hospital_search_origin"
+        )
+
+        if origin is not None:
+
+            latitude, longitude = origin
+
+            hospitals = result.get("hospitals", [])
 
             if hospitals:
 
+                # Add display defaults if the API returns
+                # the simpler hospital response.
+
+                for index, hospital in enumerate(hospitals, start=1):
+
+                    hospital.setdefault("rank", index)
+                    hospital.setdefault("priority", "Unknown")
+                    hospital.setdefault(
+                        "recommendation_reason",
+                        "Ranked using mapped distance."
+                    )
+
                 hospital_df = pd.DataFrame(hospitals)
 
+                st.success(
+                    f"Found {len(hospitals)} mapped medical facilities."
+                )
+
+                # PRIORITY METRICS
+
+                high_priority = sum(
+                    1 for h in hospitals
+                    if h.get("priority") == "High"
+                )
+
+                medium_priority = sum(
+                    1 for h in hospitals
+                    if h.get("priority") == "Medium"
+                )
+
+                low_priority = sum(
+                    1 for h in hospitals
+                    if h.get("priority") == "Low"
+                )
+
+                col1, col2, col3, col4 = st.columns(4)
+
+                col1.metric("Total Facilities", len(hospitals))
+                col2.metric("High Priority", high_priority)
+                col3.metric("Medium Priority", medium_priority)
+                col4.metric("Low Priority", low_priority)
+
+                st.divider()
+
+                # RANKED HOSPITAL TABLE
+
+                st.subheader("Ranked Hospital Recommendations")
+
+                display_columns = [
+                    "rank",
+                    "name",
+                    "type",
+                    "distance_km",
+                    "priority",
+                    "recommendation_reason",
+                    "phone",
+                    "address"
+                ]
+
+                available_columns = [
+                    column for column in display_columns
+                    if column in hospital_df.columns
+                ]
+
                 st.dataframe(
-                    hospital_df,
+                    hospital_df[available_columns],
                     use_container_width=True,
                     hide_index=True
                 )
 
-                map_df = hospital_df[
-                    ["latitude", "longitude"]
-                ].rename(
-                    columns={
-                        "latitude": "lat",
-                        "longitude": "lon"
-                    }
+                # NEAREST FACILITY
+
+                nearest = hospitals[0]
+
+                st.subheader("Nearest Medical Facility")
+
+                st.markdown(
+                    f'**{nearest.get("name", "Unknown facility")}**'
                 )
 
-                st.subheader("Hospital Locations")
-                st.map(map_df)
+                st.write(
+                    f'Distance: {nearest.get("distance_km", "N/A")} km'
+                )
+
+                st.write(
+                    f'Priority: {nearest.get("priority", "Unknown")}'
+                )
+
+                st.write(
+                    nearest.get(
+                        "recommendation_reason",
+                        "Ranked by distance."
+                    )
+                )
+
+                if nearest.get("phone"):
+                    st.write(f'Phone: {nearest["phone"]}')
+
+                if nearest.get("address"):
+                    st.write(f'Address: {nearest["address"]}')
+
+                st.divider()
+
+                # HOSPITAL MAP
+
+                st.subheader("Interactive Hospital Location Map")
+
+                hospital_map = hospital_df.copy()
+
+                hospital_map["latitude"] = pd.to_numeric(
+                    hospital_map["latitude"],
+                    errors="coerce"
+                )
+
+                hospital_map["longitude"] = pd.to_numeric(
+                    hospital_map["longitude"],
+                    errors="coerce"
+                )
+
+                hospital_map = hospital_map.dropna(
+                    subset=["latitude", "longitude"]
+                )
+
+                hospital_map = hospital_map[
+                    hospital_map["latitude"].between(-90, 90)
+                    & hospital_map["longitude"].between(-180, 180)
+                ]
+
+                priority_colors = {
+                    "High": [0, 180, 80],
+                    "Medium": [255, 165, 0],
+                    "Low": [220, 60, 60],
+                    "Unknown": [150, 150, 150]
+                }
+
+                if not hospital_map.empty:
+
+                    hospital_map["color"] = hospital_map[
+                        "priority"
+                    ].map(priority_colors).apply(
+                        lambda color: (
+                            color if isinstance(color, list)
+                            else [150, 150, 150]
+                        )
+                    )
+
+                    view_state = pdk.ViewState(
+                        latitude=hospital_map["latitude"].mean(),
+                        longitude=hospital_map["longitude"].mean(),
+                        zoom=12,
+                        pitch=0
+                    )
+
+                    layer = pdk.Layer(
+                        "ScatterplotLayer",
+                        data=hospital_map,
+                        get_position="[longitude, latitude]",
+                        get_fill_color="color",
+                        get_radius=180,
+                        pickable=True,
+                        auto_highlight=True
+                    )
+
+                    deck = pdk.Deck(
+                        layers=[layer],
+                        initial_view_state=view_state,
+                        tooltip={
+                            "html": """
+                            <b>Hospital:</b> {name}<br/>
+                            <b>Rank:</b> {rank}<br/>
+                            <b>Distance:</b> {distance_km} km<br/>
+                            <b>Priority:</b> {priority}
+                            """
+                        }
+                    )
+
+                    st.pydeck_chart(
+                        deck,
+                        use_container_width=True
+                    )
+
+                    st.caption(
+                        "Green: High | Orange: Medium | Red: Low"
+                    )
+
+                else:
+
+                    st.info(
+                        "No valid hospital coordinates available."
+                    )
+
+                st.divider()
+
+                # ==================================
+                # DRIVING ROUTE SELECTION
+                # ==================================
+
+                st.subheader("Driving Route to Selected Hospital")
+
+                hospital_options = list(range(len(hospitals)))
+
+                with st.form("driving_route_form"):
+
+                    selected_hospital_index = st.selectbox(
+                        "Choose a destination hospital",
+                        hospital_options,
+                        format_func=lambda i: (
+                            f'{hospitals[i]["rank"]}. '
+                            f'{hospitals[i]["name"]} - '
+                            f'{hospitals[i].get("distance_km", "N/A")} km'
+                        )
+                    )
+
+                    calculate_route = st.form_submit_button(
+                        "Calculate Driving Route"
+                    )
+
+                if calculate_route:
+
+                    destination = hospitals[
+                        selected_hospital_index
+                    ]
+
+                    with st.spinner(
+                        "Calculating driving route..."
+                    ):
+
+                        route_result = get_driving_route(
+                            latitude,
+                            longitude,
+                            float(destination["latitude"]),
+                            float(destination["longitude"])
+                        )
+
+                    if route_result is not None:
+
+                        st.session_state["route_result"] = route_result
+
+                        st.session_state["route_destination"] = (
+                            destination["name"]
+                        )
+
+                # DISPLAY ROUTE
+
+                route_result = st.session_state.get(
+                    "route_result"
+                )
+
+                if route_result is not None:
+
+                    route = route_result.get(
+                        "recommended_route",
+                        {}
+                    )
+
+                    if route:
+
+                        st.success(
+                            "Driving route calculated to "
+                            + st.session_state.get(
+                                "route_destination",
+                                "selected hospital"
+                            )
+                        )
+
+                        col1, col2 = st.columns(2)
+
+                        col1.metric(
+                            "Road Distance",
+                            f'{route.get("distance_km", "N/A")} km'
+                        )
+
+                        duration = route.get("duration_minutes")
+
+                        if duration is not None:
+                            duration_text = f"{duration:.1f} minutes"
+                        else:
+                            duration_text = "Unavailable"
+
+                        col2.metric(
+                            "Estimated Travel Time",
+                            duration_text
+                        )
+
+                        st.subheader("Driving Instructions")
+
+                        instructions = route.get(
+                            "instructions", []
+                        )
+
+                        if instructions:
+
+                            for index, instruction in enumerate(
+                                instructions,
+                                start=1
+                            ):
+                                st.write(
+                                    f"{index}. {instruction}"
+                                )
+
+                        else:
+                            st.info(
+                                "No turn-by-turn instructions returned."
+                            )
+
+                        alternatives = route_result.get(
+                            "alternative_routes",
+                            []
+                        )
+
+                        if alternatives:
+
+                            st.subheader("Alternative Routes")
+
+                            for alternative in alternatives:
+
+                                st.write(
+                                    f'Route {alternative.get("route_number", "?")}: '
+                                    f'{alternative.get("distance_km", "N/A")} km | '
+                                    f'{alternative.get("duration_minutes", "N/A")} minutes'
+                                )
+
+                        st.info(
+                            route_result.get("notice", "")
+                        )
+
+                        # ROUTE MAP
+
+                        geometry = route.get("geometry", {})
+                        coordinates = geometry.get(
+                            "coordinates", []
+                        )
+
+                        if coordinates:
+
+                            route_layer = pdk.Layer(
+                                "PathLayer",
+                                data=[{"path": coordinates}],
+                                get_path="path",
+                                get_color=[0, 100, 255],
+                                width_min_pixels=5,
+                                pickable=True
+                            )
+
+                            accident_marker = pdk.Layer(
+                                "ScatterplotLayer",
+                                data=[{
+                                    "position": [
+                                        longitude,
+                                        latitude
+                                    ],
+                                    "name": "Accident Location"
+                                }],
+                                get_position="position",
+                                get_fill_color=[255, 50, 50],
+                                get_radius=200,
+                                pickable=True
+                            )
+
+                            destination_data = route_result.get(
+                                "destination"
+                            )
+
+                            if destination_data:
+
+                                destination_marker = pdk.Layer(
+                                    "ScatterplotLayer",
+                                    data=[{
+                                        "position": [
+                                            destination_data["longitude"],
+                                            destination_data["latitude"]
+                                        ],
+                                        "name": "Hospital"
+                                    }],
+                                    get_position="position",
+                                    get_fill_color=[0, 180, 80],
+                                    get_radius=200,
+                                    pickable=True
+                                )
+
+                                route_layers = [
+                                    route_layer,
+                                    accident_marker,
+                                    destination_marker
+                                ]
+
+                            else:
+
+                                route_layers = [
+                                    route_layer,
+                                    accident_marker
+                                ]
+
+                            route_deck = pdk.Deck(
+                                layers=route_layers,
+                                initial_view_state=pdk.ViewState(
+                                    latitude=latitude,
+                                    longitude=longitude,
+                                    zoom=12,
+                                    pitch=0
+                                ),
+                                tooltip={"text": "{name}"}
+                            )
+
+                            st.subheader(
+                                "Accident-to-Hospital Driving Route"
+                            )
+
+                            st.pydeck_chart(
+                                route_deck,
+                                use_container_width=True
+                            )
+
+                        else:
+
+                            st.warning(
+                                "The route API did not return map geometry."
+                            )
+
+                    else:
+
+                        st.warning(
+                            "The route API returned an unexpected response."
+                        )
 
             else:
+
                 st.info(
                     "No mapped hospitals found within the search radius."
                 )
 
-            st.caption(result.get("notice", ""))
+            st.caption(
+                result.get("notice", "")
+            )
 
-# AI Video Analysis
+
+# ==================================================
+# 8. AI VIDEO ANALYSIS
+# ==================================================
+
 elif page == "AI Video Analysis":
 
     st.header("AI-Assisted Accident Video Analysis")
@@ -359,6 +1111,7 @@ elif page == "AI Video Analysis":
             ):
 
                 try:
+
                     response = requests.post(
                         f"{API_BASE}/video/analyze",
                         files={
@@ -375,7 +1128,9 @@ elif page == "AI Video Analysis":
 
                     result = response.json()["analysis"]
 
-                    st.success("Video analysis completed!")
+                    st.success(
+                        "Video analysis completed!"
+                    )
 
                     st.subheader("Analysis Summary")
 
@@ -398,35 +1153,67 @@ elif page == "AI Video Analysis":
 
                     st.subheader("Detected Objects")
 
-                    st.json(result["object_summary"])
+                    st.json(
+                        result["object_summary"]
+                    )
 
                     st.subheader("Frame-by-Frame Results")
-                    
-                    frame_df = pd.DataFrame(result["frame_results"])
-                    st.dataframe(frame_df, use_container_width=True)
-                    # Download CSV report
-                    csv_data = frame_df.to_csv(index=False)
+
+                    frame_df = pd.DataFrame(
+                        result["frame_results"]
+                    )
+
+                    st.dataframe(
+                        frame_df,
+                        use_container_width=True
+                    )
+
+                    csv_data = frame_df.to_csv(
+                        index=False
+                    )
+
                     st.download_button(
                         label="Download Analysis CSV",
                         data=csv_data,
                         file_name="sahaayaroute_video_analysis.csv",
                         mime="text/csv"
-                        )
-                    # Download JSON report
-                    json_data = json.dumps(result, indent=4)
+                    )
+
+                    json_data = json.dumps(
+                        result,
+                        indent=4
+                    )
+
                     st.download_button(
                         label="Download Analysis JSON",
                         data=json_data,
                         file_name="sahaayaroute_video_analysis.json",
                         mime="application/json"
-                   )
-                    st.info(result["notice"])
+                    )
+
+                    st.info(
+                        result.get("notice", "")
+                    )
 
                 except requests.RequestException as error:
+
                     st.error(
                         f"Video analysis request failed: {error}"
                     )
 
+                except (KeyError, ValueError) as error:
+
+                    st.error(
+                        f"Unexpected analysis response: {error}"
+                    )
+
+elif page == "Emergency Response Summary":
+    render_emergency_summary(API_BASE)
+elif page == "Accident Severity Assessment":
+    render_severity_assessment(API_BASE)
+# ==================================================
+# 9. FOOTER
+# ==================================================
 
 st.divider()
 
